@@ -1,0 +1,11 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+remappings = ["forge-std/=lib/forge-std/src/"]
+solc = "0.8.28"
+optimizer = true
+optimizer_runs = 10000
+
+[rpc_endpoints]
+base = "${BASE_RPC_URL}"
