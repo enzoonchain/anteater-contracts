@@ -5,7 +5,7 @@ that receives $ANTEATR trading fees on Base.
 
 ## Where fees go
 
-Every token that lands in the router leaves in up to three parts:
+Fees can arrive in ETH. The router wraps them to WETH before it uses them. Every token that lands in the router leaves in up to three parts:
 
 1. **Ops cut.** A fixed share, at most 20%, set at deployment.
 2. **Credit leg.** Swapped to USDC for holders' premium credit. The keeper picks the size per
@@ -21,12 +21,11 @@ with `forward()`.
 | | |
 | --- | --- |
 | Immutable | staker, ops address, ops cut, credit address, credit ceiling, tokens, swap router |
-| Owner | can change the keeper and hand over ownership; cannot change any destination |
-| Keeper | calls `eat` / `eatSplit`: picks when to swap, the Uniswap v3 path and the slippage floor |
+| Owner | can change the keeper, approve swap paths and hand over ownership in two steps; cannot change any destination |
+| Keeper | calls `eat` / `eatSplit`: picks when to swap, one of the approved Uniswap v3 paths and the slippage floor |
 
-The contract checks that a path starts with the fee token and ends in $ANTS (or USDC for the
-credit leg). It does not check the pools in between or the price, so swap quality depends on
-the keeper. The staker is a plain wallet because AntSeed counts stake only for positions whose
+Swaps run only along paths the owner approved, and never without a slippage floor. The contract
+does not check the floor against a price feed, so swap quality depends on the keeper. The staker is a plain wallet because AntSeed counts stake only for positions whose
 owner can sign.
 
 The contract is not upgradeable. It has not been audited by an outside firm.
@@ -48,9 +47,11 @@ BASE_RPC_URL=https://mainnet.base.org forge test   # runs on a Base mainnet fork
 ## Deploy
 
 ```sh
-STAKER=0x.. OPS=0x.. CREDIT_SINK=0x.. KEEPER=0x.. \
+OWNER=0x.. KEEPER=0x.. STAKER=0x.. OPS=0x.. CREDIT_SINK=0x.. \
   forge script script/Deploy.s.sol --rpc-url base --broadcast --account <keystore>
 ```
+
+Owner, keeper and staker must be three different wallets.
 
 ## Security
 

@@ -2,7 +2,7 @@
 src = "src"
 out = "out"
 libs = ["lib"]
-remappings = ["forge-std/=lib/forge-std/src/"]
+remappings = ["@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/", "forge-std/=lib/forge-std/src/"]
 solc = "0.8.28"
 optimizer = true
 optimizer_runs = 10000

@@ -2,7 +2,9 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
-import {BurrowRouter, IERC20} from "../src/BurrowRouter.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {BurrowRouter} from "../src/BurrowRouter.sol";
 
 /// Runs against a Base mainnet fork: BASE_RPC_URL=https://mainnet.base.org forge test
 contract BurrowRouterForkTest is Test {
@@ -11,6 +13,7 @@ contract BurrowRouterForkTest is Test {
     address constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
     address constant SWAP_ROUTER = 0x2626664c2603336E57B271c5C0b26F421741e481;
 
+    address owner = makeAddr("owner");
     address staker = makeAddr("staker");
     address ops = makeAddr("ops");
     address keeper = makeAddr("keeper");
@@ -22,7 +25,90 @@ contract BurrowRouterForkTest is Test {
 
     function setUp() public {
         vm.createSelectFork(vm.rpcUrl("base"));
-        r = new BurrowRouter(ANTS, USDC, SWAP_ROUTER, staker, ops, 1_000, sink, 3_000, keeper);
+        r = new BurrowRouter(_config());
+    }
+
+    function _config() private view returns (BurrowRouter.Config memory c) {
+        c = BurrowRouter.Config(ANTS, USDC, WETH, SWAP_ROUTER, staker, ops, 1_000, sink, 3_000, owner, keeper, new bytes[](3));
+        (c.paths[0], c.paths[1], c.paths[2]) = (wethPath, wethToUsdc, usdcPath);
+    }
+
+    /// Fees come in as ETH, one eat turns them into every leg.
+    function test_ethFeesReachEveryLeg() public {
+        (bool ok,) = address(r).call{value: 0.05 ether}("");
+        assertTrue(ok, "takes ETH");
+
+        vm.prank(keeper);
+        (uint256 ants, uint256 usdc) = r.eatSplit(wethPath, wethToUsdc, 0, 0.0135 ether, 1, 1);
+        assertEq(IERC20(ANTS).balanceOf(staker), ants);
+        assertEq(IERC20(USDC).balanceOf(sink), usdc);
+        assertEq(IERC20(WETH).balanceOf(ops), 0.005 ether, "ops cut is paid in WETH");
+        assertEq(address(r).balance + IERC20(WETH).balanceOf(address(r)), 0, "nothing left behind");
+    }
+
+    function test_eatsEthAndWethTogether() public {
+        vm.deal(address(r), 0.02 ether);
+        deal(WETH, address(r), 0.03 ether);
+        vm.prank(keeper);
+        r.eat(wethPath, 0, 1);
+        assertEq(IERC20(WETH).balanceOf(ops), 0.005 ether, "10% of both");
+        assertEq(address(r).balance + IERC20(WETH).balanceOf(address(r)), 0);
+    }
+
+    function test_onlyApprovedPaths() public {
+        bytes memory other = abi.encodePacked(USDC, uint24(3_000), ANTS);
+        bytes memory detour = abi.encodePacked(USDC, uint24(500), makeAddr("own token"), uint24(500), ANTS);
+        deal(USDC, address(r), 100e6);
+        vm.startPrank(keeper);
+        vm.expectRevert(BurrowRouter.PathNotApproved.selector);
+        r.eat(other, 0, 1);
+        vm.expectRevert(BurrowRouter.PathNotApproved.selector);
+        r.eat(detour, 0, 1);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, keeper));
+        r.setPath(other, true);
+        vm.stopPrank();
+
+        vm.prank(owner);
+        r.setPath(usdcPath, false);
+        vm.prank(keeper);
+        vm.expectRevert(BurrowRouter.PathNotApproved.selector);
+        r.eat(usdcPath, 0, 1);
+
+        vm.prank(owner);
+        vm.expectRevert(BurrowRouter.BadPath.selector);
+        r.setPath(abi.encodePacked(USDC, uint24(500), WETH), true); // ends in neither ANTS nor USDC
+    }
+
+    function test_creditPathNeedsApprovalToo() public {
+        vm.prank(owner);
+        r.setPath(wethToUsdc, false);
+        vm.deal(address(r), 1 ether);
+        vm.prank(keeper);
+        vm.expectRevert(BurrowRouter.PathNotApproved.selector);
+        r.eatSplit(wethPath, wethToUsdc, 0, 0.1 ether, 1, 1);
+    }
+
+    function test_everySwapNeedsAFloor() public {
+        vm.deal(address(r), 1 ether);
+        vm.startPrank(keeper);
+        vm.expectRevert(BurrowRouter.NoFloor.selector);
+        r.eat(wethPath, 0, 0);
+        vm.expectRevert(BurrowRouter.NoFloor.selector);
+        r.eatSplit(wethPath, wethToUsdc, 0, 0.1 ether, 1, 0);
+        vm.stopPrank();
+    }
+
+    function test_ownershipMovesInTwoSteps() public {
+        address next = makeAddr("next");
+        vm.prank(owner);
+        r.transferOwnership(next);
+        assertEq(r.owner(), owner);
+        vm.prank(next);
+        r.acceptOwnership();
+        assertEq(r.owner(), next);
+        vm.prank(next);
+        vm.expectRevert(BurrowRouter.RenounceDisabled.selector);
+        r.renounceOwnership();
     }
 
     function test_eatsWethIntoAntsForStaker() public {
@@ -123,20 +209,25 @@ contract BurrowRouterForkTest is Test {
 
     function test_ownerRotatesKeeper() public {
         address k2 = makeAddr("k2");
+        vm.prank(owner);
         r.setKeeper(k2);
         assertEq(r.keeper(), k2);
         vm.prank(keeper);
-        vm.expectRevert(BurrowRouter.NotOwner.selector);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, keeper));
         r.setKeeper(keeper);
     }
 
     function test_constructorCapsOpsCut() public {
+        BurrowRouter.Config memory c = _config();
+        c.opsBps = 2_001;
         vm.expectRevert(bytes("ops cut > 20%"));
-        new BurrowRouter(ANTS, USDC, SWAP_ROUTER, staker, ops, 2_001, sink, 3_000, keeper);
+        new BurrowRouter(c);
     }
 
     function test_constructorCapsCreditLeg() public {
+        BurrowRouter.Config memory c = _config();
+        c.creditMaxBps = 3_001;
         vm.expectRevert(bytes("credit leg > 30%"));
-        new BurrowRouter(ANTS, USDC, SWAP_ROUTER, staker, ops, 1_000, sink, 3_001, keeper);
+        new BurrowRouter(c);
     }
 }
